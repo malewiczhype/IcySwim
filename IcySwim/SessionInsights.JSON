@@ -1,0 +1,344 @@
+{
+  "schema_version": "1.1.0",
+  "created": "2025-11-04",
+  "description": "Context-aware cold exposure model. Interprets HR responses by temperature relative to personal physiology (RHR, HRV, VO2max, age, gender) with evidence-informed rules.",
+  "variables_doc": [
+    "User variables: rhr (bpm), hrv (ms, e.g., RMSSD), vo2max (ml/kg/min), age (years), gender ('male'|'female'|'other').",
+    "Session variables: temp_c (°C), duration_min (minutes), hr_max (bpm), hr_avg (bpm), hr_min (bpm), face_immersion (bool), breath_hold (bool), post_exercise (bool), habituated_exposure_count (integer).",
+    "Comparative expressions use these variable names directly (e.g., hr_max > rhr + 70).",
+    "Risk score is computed from rule matches, weights, and modifiers; clamp to 0–100."
+  ],
+  "user_variables": {
+    "required": ["rhr", "hrv", "vo2max", "age", "gender"],
+    "optional": ["medical_flags"],
+    "notes": [
+      "If HRV metric varies by device (RMSSD vs SDNN), normalize to RMSSD-like scale before applying thresholds."
+    ]
+  },
+  "session_flags": {
+    "temp_c": null,
+    "duration_min": null,
+    "face_immersion": false,
+    "breath_hold": false,
+    "post_exercise": false,
+    "habituated_exposure_count": 0
+  },
+  "outputs": {
+    "risk_score": {
+      "scale": "0 (no risk) … 100 (very high)",
+      "bands": [
+        { "range": "0-19",  "label": "Minimal",   "action": "Proceed; maintain protocol." },
+        { "range": "20-39", "label": "Low",       "action": "Proceed with awareness; focus on calm breathing." },
+        { "range": "40-59", "label": "Moderate",  "action": "Shorten exposure and/or increase water temperature." },
+        { "range": "60-79", "label": "High",      "action": "End session; reassess readiness and recovery." },
+        { "range": "80-100","label": "Very High", "action": "Stop; consider medical advice if symptoms persist." }
+      ]
+    },
+    "adaptation_tags": ["Elite", "Advanced", "Good", "OK", "Poor", "Dangerous"],
+    "explanations": true
+  },
+  "global_adjustments": {
+    "notes": [
+      "These apply before temperature-profile rules. They shift tolerances or risk globally based on physiology and session context.",
+      "Science notes: cold shock tachycardia in minute 1 (non-diving); bradycardic diving response with face immersion + apnea; habituation over repeated exposures; age-related stronger pressor response; modest sex differences; HRV benefits mainly post-exercise."
+    ],
+    "adjustments": [
+      {
+        "when": "habituated_exposure_count >= 4",
+        "shift": { "risk_score": -10 },
+        "note": "CSR habituates after ~4 immersions; blunts tachycardia and ventilatory drive."
+      },
+      {
+        "when": "temp_c <= 10 AND NOT (face_immersion AND breath_hold)",
+        "shift": { "hr_tolerance_bpm": 12 },
+        "note": "Minute-1 cold-shock tachycardia allowance in non-diving stimulus."
+      },
+      {
+        "when": "face_immersion AND breath_hold",
+        "shift": { "hr_tolerance_bpm": -15, "risk_score": 5 },
+        "note": "Diving response (bradycardia) with added arrhythmia vigilance."
+      },
+      {
+        "when": "post_exercise AND hrv >= 80",
+        "target": "hr_avg|hr_min",
+        "risk_delta": -5,
+        "note": "Faster vagal reactivation post-exercise with CWI vs passive recovery."
+      },
+      {
+        "when": "NOT post_exercise AND hrv >= 80",
+        "target": "hr_avg|hr_min",
+        "risk_delta": -3,
+        "note": "Outside post-exercise context, HRV benefit smaller/heterogeneous."
+      },
+      {
+        "when": "hrv < 30",
+        "shift": { "risk_score": 10 },
+        "note": "Very low HRV indicates reduced stress tolerance."
+      },
+      {
+        "when": "vo2max >= 55",
+        "target": "hr_avg|hr_min",
+        "risk_delta": -5,
+        "note": "Higher fitness → better sustained load handling and recovery."
+      },
+      {
+        "when": "vo2max < 40",
+        "target": "hr_avg|hr_min",
+        "risk_delta": 8,
+        "note": "Lower fitness → higher sustained load and slower rebound."
+      },
+      {
+        "when": "age >= 50",
+        "target": "hr_avg",
+        "risk_delta": 5,
+        "note": "Augmented BP/HR responses to cold stress with aging."
+      },
+      {
+        "when": "age >= 50 AND temp_c <= 10",
+        "target": "hr_min",
+        "tolerance_shift_bpm": 5,
+        "risk_delta": -3,
+        "note": "Allow slower HR return at colder temps in older adults."
+      },
+      {
+        "when": "gender == 'female' AND NOT face_immersion",
+        "shift": { "hr_tolerance_bpm": 5 },
+        "note": "Slightly higher average resting HR typical; small threshold widening."
+      },
+      {
+        "when": "gender == 'female' AND age >= 60",
+        "target": "hr_min",
+        "tolerance_shift_bpm": 2,
+        "note": "Mildly slower HR rebound allowance in older females."
+      }
+    ]
+  },
+  "temperature_profiles": [
+    {
+      "temp_range": "0-5C",
+      "description": "Extreme cold; highest cold-shock potential. Use strict supervision for novices.",
+      "heart_rate_analysis": {
+        "hr_max": {
+          "base": { "meaning": "Acute cold-shock magnitude", "risk_weight": 0.45 },
+          "comparative_rules": [
+            { "condition": "hr_max > (rhr + 100)", "interpretation": "Severe surge", "risk": 70, "tags": ["Dangerous"] },
+            { "condition": "(rhr + 70) < hr_max && hr_max <= (rhr + 100)", "interpretation": "Marked sympathetic spike", "risk": 55, "tags": ["Poor","OK"] },
+            { "condition": "(rhr + 50) < hr_max && hr_max <= (rhr + 70)", "interpretation": "Moderate spike; controllable with breath", "risk": 40, "tags": ["Good"] },
+            { "condition": "hr_max <= (rhr + 50)", "interpretation": "Controlled first-minute response", "risk": 20, "tags": ["Advanced","Elite"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max < 40", "risk_delta": 10, "note": "Lower fitness → larger peaks." },
+            { "when": "hrv < 40", "risk_delta": 10, "note": "Low HRV → higher reactivity." },
+            { "when": "age >= 60", "risk_delta": 10, "note": "Higher cardiovascular strain likelihood." },
+            { "when": "duration_min > 3", "risk_delta": 5, "note": "Longer initial immersions raise peaks." }
+          ]
+        },
+        "hr_avg": {
+          "base": { "meaning": "Sustained load during immersion", "risk_weight": 0.35 },
+          "comparative_rules": [
+            { "condition": "hr_avg > (rhr + 60)", "interpretation": "High sustained stress", "risk": 55, "tags": ["Poor"] },
+            { "condition": "(rhr + 40) < hr_avg && hr_avg <= (rhr + 60)", "interpretation": "Elevated load; tolerable with practice", "risk": 40, "tags": ["OK","Good"] },
+            { "condition": "hr_avg <= (rhr + 40)", "interpretation": "Efficient regulation for this temperature", "risk": 20, "tags": ["Advanced"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max >= 55", "risk_delta": -5, "note": "Better perfusion and thermal control." },
+            { "when": "hrv >= 80", "risk_delta": -5, "note": "Robust vagal buffering of sustained load (esp. post-exercise)." },
+            { "when": "age >= 50", "risk_delta": 5, "note": "Slightly higher averages expected with aging." }
+          ]
+        },
+        "hr_min": {
+          "base": { "meaning": "Post-immersion vagal rebound", "risk_weight": 0.20 },
+          "comparative_rules": [
+            { "condition": "hr_min <= rhr", "interpretation": "Excellent downregulation", "risk": 10, "tags": ["Elite"] },
+            { "condition": "rhr < hr_min && hr_min <= (rhr + 10)", "interpretation": "Partial recovery", "risk": 25, "tags": ["Good"] },
+            { "condition": "hr_min > (rhr + 10)", "interpretation": "Incomplete recovery; lingering sympathetic tone", "risk": 45, "tags": ["OK","Poor"] }
+          ],
+          "modifiers": [
+            { "when": "age >= 55", "tolerance_shift_bpm": 5, "risk_delta": -5, "note": "Slower HR return is age-typical." },
+            { "when": "hrv >= 80", "risk_delta": -5, "note": "Faster rebound expected (esp. post-exercise)." },
+            { "when": "vo2max < 40", "risk_delta": 5, "note": "Slower catecholamine clearance with low fitness." }
+          ]
+        }
+      },
+      "recommendations": [
+        { "when": "risk_score < 30", "action": "2–5 min total; nasal breathing; exit on first uncontrollable shiver." },
+        { "when": "risk_score >= 30 && risk_score < 60", "action": "1–2 min; active rewarm; avoid breath holds unless trained and supervised." },
+        { "when": "risk_score >= 60", "action": "Reduce exposure or raise water temp; reattempt after recovery day." }
+      ]
+    },
+    {
+      "temp_range": "5-10C",
+      "description": "Intense cold; strong shock possible, but lower than ice-bath.",
+      "heart_rate_analysis": {
+        "hr_max": {
+          "base": { "meaning": "Acute spike magnitude", "risk_weight": 0.40 },
+          "comparative_rules": [
+            { "condition": "hr_max > (rhr + 90)", "interpretation": "Severe surge", "risk": 60, "tags": ["Dangerous"] },
+            { "condition": "(rhr + 60) < hr_max && hr_max <= (rhr + 90)", "interpretation": "High spike", "risk": 45, "tags": ["Poor"] },
+            { "condition": "(rhr + 45) < hr_max && hr_max <= (rhr + 60)", "interpretation": "Moderate spike", "risk": 35, "tags": ["Good"] },
+            { "condition": "hr_max <= (rhr + 45)", "interpretation": "Controlled", "risk": 18, "tags": ["Advanced"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max < 40", "risk_delta": 8 },
+            { "when": "hrv < 40", "risk_delta": 8 },
+            { "when": "duration_min > 5", "risk_delta": 5 }
+          ]
+        },
+        "hr_avg": {
+          "base": { "meaning": "Sustained load", "risk_weight": 0.40 },
+          "comparative_rules": [
+            { "condition": "hr_avg > (rhr + 50)", "interpretation": "High load", "risk": 45, "tags": ["OK"] },
+            { "condition": "(rhr + 30) < hr_avg && hr_avg <= (rhr + 50)", "interpretation": "Elevated but manageable", "risk": 32, "tags": ["Good"] },
+            { "condition": "hr_avg <= (rhr + 30)", "interpretation": "Efficient regulation", "risk": 15, "tags": ["Advanced"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max >= 55", "risk_delta": -5 },
+            { "when": "hrv >= 80", "risk_delta": -5 },
+            { "when": "age >= 50", "risk_delta": 3 }
+          ]
+        },
+        "hr_min": {
+          "base": { "meaning": "Recovery", "risk_weight": 0.20 },
+          "comparative_rules": [
+            { "condition": "hr_min <= rhr", "interpretation": "Excellent rebound", "risk": 10, "tags": ["Elite"] },
+            { "condition": "rhr < hr_min && hr_min <= (rhr + 8)", "interpretation": "Adequate rebound", "risk": 22, "tags": ["Good"] },
+            { "condition": "hr_min > (rhr + 8)", "interpretation": "Incomplete recovery", "risk": 40, "tags": ["OK"] }
+          ],
+          "modifiers": [
+            { "when": "age >= 55", "tolerance_shift_bpm": 4, "risk_delta": -3 },
+            { "when": "hrv >= 80", "risk_delta": -4 }
+          ]
+        }
+      },
+      "recommendations": [
+        { "when": "risk_score < 30", "action": "3–7 min total; calm cadence breathing." },
+        { "when": "risk_score >= 30 && risk_score < 60", "action": "2–4 min; exit if breathing becomes erratic." },
+        { "when": "risk_score >= 60", "action": "Brief dips only or increase temperature to >10C." }
+      ]
+    },
+    {
+      "temp_range": "10-15C",
+      "description": "Moderate cold; suitable for beginners and recovery days.",
+      "heart_rate_analysis": {
+        "hr_max": {
+          "base": { "meaning": "Shock magnitude", "risk_weight": 0.35 },
+          "comparative_rules": [
+            { "condition": "hr_max > (rhr + 80)", "interpretation": "Unexpectedly high spike", "risk": 50, "tags": ["Poor"] },
+            { "condition": "(rhr + 50) < hr_max && hr_max <= (rhr + 80)", "interpretation": "Noticeable spike", "risk": 35, "tags": ["Good"] },
+            { "condition": "hr_max <= (rhr + 50)", "interpretation": "Well-controlled", "risk": 15, "tags": ["Advanced"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max < 40", "risk_delta": 6 },
+            { "when": "hrv < 30", "risk_delta": 8 }
+          ]
+        },
+        "hr_avg": {
+          "base": { "meaning": "Sustained load", "risk_weight": 0.45 },
+          "comparative_rules": [
+            { "condition": "hr_avg > (rhr + 40)", "interpretation": "Elevated for this temp", "risk": 38, "tags": ["OK"] },
+            { "condition": "(rhr + 20) < hr_avg && hr_avg <= (rhr + 40)", "interpretation": "Moderately elevated", "risk": 25, "tags": ["Good"] },
+            { "condition": "hr_avg <= (rhr + 20)", "interpretation": "Efficient regulation", "risk": 12, "tags": ["Advanced","Elite"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max >= 55", "risk_delta": -5 },
+            { "when": "hrv >= 70", "risk_delta": -4 }
+          ]
+        },
+        "hr_min": {
+          "base": { "meaning": "Recovery", "risk_weight": 0.20 },
+          "comparative_rules": [
+            { "condition": "hr_min <= rhr", "interpretation": "Strong rebound", "risk": 8, "tags": ["Elite"] },
+            { "condition": "rhr < hr_min && hr_min <= (rhr + 6)", "interpretation": "Adequate rebound", "risk": 18, "tags": ["Good"] },
+            { "condition": "hr_min > (rhr + 6)", "interpretation": "Incomplete rebound", "risk": 32, "tags": ["OK"] }
+          ],
+          "modifiers": [
+            { "when": "age >= 55", "tolerance_shift_bpm": 3, "risk_delta": -2 }
+          ]
+        }
+      },
+      "recommendations": [
+        { "when": "risk_score < 30", "action": "5–10 min; prioritize nasal breathing and stillness." },
+        { "when": "risk_score >= 30 && risk_score < 60", "action": "3–6 min; consider intermittent exits." },
+        { "when": "risk_score >= 60", "action": "Short exposures only; or increase water temperature." }
+      ]
+    },
+    {
+      "temp_range": "15-20C",
+      "description": "Cool immersion; minimal shock; ideal for extended recovery soaks.",
+      "heart_rate_analysis": {
+        "hr_max": {
+          "base": { "meaning": "Shock magnitude", "risk_weight": 0.25 },
+          "comparative_rules": [
+            { "condition": "hr_max > (rhr + 60)", "interpretation": "Higher-than-expected spike", "risk": 40, "tags": ["Poor"] },
+            { "condition": "(rhr + 35) < hr_max && hr_max <= (rhr + 60)", "interpretation": "Mild spike", "risk": 25, "tags": ["Good"] },
+            { "condition": "hr_max <= (rhr + 35)", "interpretation": "Controlled", "risk": 10, "tags": ["Advanced","Elite"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max < 40", "risk_delta": 3, "note": "Lower fitness → slightly higher peaks even at cool temps." },
+            { "when": "hrv < 30", "risk_delta": 4, "note": "Low HRV → higher reactivity." }
+          ]
+        },
+        "hr_avg": {
+          "base": { "meaning": "Sustained load", "risk_weight": 0.50 },
+          "comparative_rules": [
+            { "condition": "hr_avg > (rhr + 25)", "interpretation": "Elevated load even at cool temps", "risk": 28, "tags": ["OK"] },
+            { "condition": "(rhr + 10) < hr_avg && hr_avg <= (rhr + 25)", "interpretation": "Slightly elevated", "risk": 18, "tags": ["Good"] },
+            { "condition": "hr_avg <= (rhr + 10)", "interpretation": "Very efficient regulation", "risk": 8, "tags": ["Advanced","Elite"] }
+          ],
+          "modifiers": [
+            { "when": "vo2max >= 55", "risk_delta": -3, "note": "Better thermal regulation even at cool temps." },
+            { "when": "hrv >= 70", "risk_delta": -2, "note": "Good autonomic balance." }
+          ]
+        },
+        "hr_min": {
+          "base": { "meaning": "Recovery", "risk_weight": 0.25 },
+          "comparative_rules": [
+            { "condition": "hr_min <= rhr", "interpretation": "Excellent rebound", "risk": 6, "tags": ["Elite"] },
+            { "condition": "rhr < hr_min && hr_min <= (rhr + 5)", "interpretation": "Adequate rebound", "risk": 12, "tags": ["Good"] },
+            { "condition": "hr_min > (rhr + 5)", "interpretation": "Under-recovered", "risk": 22, "tags": ["OK"] }
+          ],
+          "modifiers": [
+            { "when": "age >= 55", "tolerance_shift_bpm": 2, "risk_delta": -1, "note": "Slightly slower recovery allowance." },
+            { "when": "hrv >= 80", "risk_delta": -2, "note": "Good recovery capacity." }
+          ]
+        }
+      },
+      "recommendations": [
+        { "when": "risk_score < 30", "action": "10–15 min; good for active recovery." },
+        { "when": "risk_score >= 30 && risk_score < 60", "action": "6–10 min; exit if shivering escalates." },
+        { "when": "risk_score >= 60", "action": "Keep brief or raise temperature; evaluate readiness." }
+      ]
+    }
+  ],
+  "risk_score_computation": {
+    "method": "weighted",
+    "steps": [
+      "Initialize risk_score = 0 and hr_tolerance_bpm = 0 and recovery_margin_bpm = 0.",
+      "Apply global_adjustments (threshold shifts, risk deltas, tolerance shifts).",
+      "For each metric (hr_max, hr_avg, hr_min), evaluate comparative_rules in order and select the first matching rule; add (rule.risk * metric.risk_weight) to risk_score.",
+      "Apply metric-level modifiers (risk_delta) where conditions match; apply any tolerance_shift_bpm to expand rule ranges during evaluation.",
+      "Clamp risk_score to 0..100.",
+      "Collect tags and notes from matched rules/modifiers for the explanation output."
+    ]
+  },
+  "examples": [
+    {
+      "name": "Fit user, ice-bath, non-diving",
+      "user": { "rhr": 52, "hrv": 85, "vo2max": 58, "age": 29, "gender": "male" },
+      "session": { "temp_c": 3, "duration_min": 3, "hr_max": 115, "hr_avg": 86, "hr_min": 51, "face_immersion": false, "breath_hold": false, "post_exercise": true, "habituated_exposure_count": 6 },
+      "expected_summary": "Controlled spike, efficient sustained load, strong rebound; low risk, gradual extension okay."
+    },
+    {
+      "name": "Beginner, 8°C, low HRV",
+      "user": { "rhr": 68, "hrv": 28, "vo2max": 36, "age": 47, "gender": "female" },
+      "session": { "temp_c": 8, "duration_min": 4, "hr_max": 150, "hr_avg": 112, "hr_min": 82, "face_immersion": false, "breath_hold": false, "post_exercise": false, "habituated_exposure_count": 1 },
+      "expected_summary": "Pronounced spike, high sustained load, incomplete recovery; moderate-to-high risk; shorten or warm the water."
+    },
+    {
+      "name": "Apnea + face immersion at 10°C",
+      "user": { "rhr": 60, "hrv": 75, "vo2max": 50, "age": 38, "gender": "male" },
+      "session": { "temp_c": 10, "duration_min": 2, "hr_max": 95, "hr_avg": 78, "hr_min": 58, "face_immersion": true, "breath_hold": true, "post_exercise": false, "habituated_exposure_count": 2 },
+      "expected_summary": "Bradycardic diving response lowers peaks/averages; add vigilance for arrhythmia; overall low-to-moderate risk."
+    }
+  ]
+}
